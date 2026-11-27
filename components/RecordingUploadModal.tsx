@@ -1,13 +1,15 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
-import { Mic, X, UploadCloud } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useTransition } from "react";
+import { Mic, X, UploadCloud, Pause, Play, Square, RotateCcw } from "lucide-react";
 import { useLocale } from "@/contexts/LocaleContext";
 import {
   createRecordingUpload,
   finalizeRecording,
   renameRecording,
 } from "@/app/content/recordings-actions";
+import { computeEnvelopeFromFile } from "@/lib/audio-envelope";
+import { useMp3Recorder, type RecordedAudio } from "@/components/useMp3Recorder";
 import type { LectureItemRow } from "@/lib/lectures";
 
 const TXT = {
@@ -15,13 +17,15 @@ const TXT = {
     titleNew: "ريكورد صوتي",
     titleEdit: "تعديل الريكورد",
     nameLabel: "اسم الريكورد",
+    tabFile: "رفع ملف",
+    tabMic: "تسجيل بالمايك",
     fileLabel: "ملف الصوت",
     chooseFile: "اختار ملف صوت",
     formats: "الصيغ المدعومة: mp3 و m4a و aac و wav و ogg و opus و flac — حد أقصى 300MB (الأفضل m4a أو mp3)",
     webmNotSupported:
       "ملفات webm غير مدعومة (غالبًا بتبقى مسجّلة من المتصفح، والتقديم جوه الريكورد مش بيشتغل معاها). حوّلها لـ m4a أو mp3 وارفعها تاني.",
     nameRequired: "اسم الريكورد مطلوب",
-    fileRequired: "اختار ملف الصوت",
+    fileRequired: "اختار ملف الصوت أو سجّل بالمايك الأول",
     cancel: "إلغاء",
     save: "حفظ",
     saving: "جارٍ الحفظ...",
@@ -33,18 +37,37 @@ const TXT = {
       "فشل الرفع إلى R2. غالبًا إعداد CORS على الـBucket ناقص أو مش بيسمح بدومين اللوحة، راجع إعداد CORS في Cloudflare.",
     uploadError: "فشل الرفع",
     editHint: "ملف الصوت نفسه مش بيتغيّر من هنا. لو عايز تستبدله احذف الريكورد وارفع واحد جديد.",
+    micHint:
+      "اسمح للمتصفح بالمايك لما يسألك. التسجيل بيتحوّل MP3 تلقائيًا وبيتقدّم صح في التطبيق.",
+    micStart: "ابدأ التسجيل",
+    micPause: "إيقاف مؤقت",
+    micResume: "استئناف",
+    micStop: "إنهاء التسجيل",
+    micRedo: "إعادة التسجيل",
+    micRecording: "جارٍ التسجيل",
+    micPaused: "متوقف مؤقتًا",
+    micKeepOpen: "ماتقفلش الصفحة أثناء التسجيل.",
+    micPreview: "اسمع التسجيل قبل الرفع",
+    micDenied: "المتصفح مانع الوصول للمايك. اسمح بيه من إعدادات الموقع وجرّب تاني.",
+    micNoMic: "مفيش مايك متوصّل بالجهاز.",
+    micUnsupported: "المتصفح ده مش بيدعم التسجيل. استخدم Chrome أو Edge أو Firefox أو Safari حديث، وعلى HTTPS.",
+    micFailed: "تعذر بدء التسجيل. جرّب تاني.",
+    defaultName: "ريكورد",
+    min: "د",
   },
   en: {
     titleNew: "Audio recording",
     titleEdit: "Edit recording",
     nameLabel: "Recording name",
+    tabFile: "Upload a file",
+    tabMic: "Record with mic",
     fileLabel: "Audio file",
     chooseFile: "Choose an audio file",
     formats: "Supported: mp3, m4a, aac, wav, ogg, opus, flac — max 300MB (m4a or mp3 recommended)",
     webmNotSupported:
       "WebM files aren't supported (they're usually browser recordings, and seeking inside them doesn't work). Convert to m4a or mp3 and upload again.",
     nameRequired: "Recording name is required",
-    fileRequired: "Choose an audio file",
+    fileRequired: "Choose an audio file or record with the mic first",
     cancel: "Cancel",
     save: "Save",
     saving: "Saving...",
@@ -56,6 +79,23 @@ const TXT = {
       "Upload to R2 failed. The bucket's CORS setting is probably missing or doesn't allow this panel's domain. Check CORS in Cloudflare.",
     uploadError: "Upload failed",
     editHint: "The audio file itself can't be changed here. To replace it, delete the recording and upload a new one.",
+    micHint:
+      "Allow the microphone when the browser asks. The recording is converted to MP3 automatically and seeks correctly in the app.",
+    micStart: "Start recording",
+    micPause: "Pause",
+    micResume: "Resume",
+    micStop: "Finish recording",
+    micRedo: "Record again",
+    micRecording: "Recording",
+    micPaused: "Paused",
+    micKeepOpen: "Don't close this page while recording.",
+    micPreview: "Listen before uploading",
+    micDenied: "The browser blocked microphone access. Allow it in the site settings and try again.",
+    micNoMic: "No microphone is connected.",
+    micUnsupported: "This browser can't record. Use a recent Chrome, Edge, Firefox or Safari over HTTPS.",
+    micFailed: "Couldn't start recording. Try again.",
+    defaultName: "Recording",
+    min: "min",
   },
 } as const;
 
@@ -83,72 +123,6 @@ const ERROR_EN: Record<string, string> = {
 const inputClass =
   "w-full rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition";
 
-/**
- * بيحسب "علو الصوت" على طول الريكورد (قيمة 0..255 لكل 1/10 ثانية) عشان التطبيق يحرّك النيون.
- * بيتعمل في المتصفح وقت الرفع. لو الملف كبير أو المتصفح مقدرش يفكّه بيرجّع null
- * (الريكورد بيترفع عادي، بس النيون بيبقى نبض هادي بدل ما يتفاعل مع الصوت).
- */
-const ENVELOPE_HZ = 10;
-const ENVELOPE_MAX_FILE_BYTES = 60 * 1024 * 1024;
-const ENVELOPE_MAX_POINTS = 120_000; // حوالي 3.3 ساعة
-
-async function computeEnvelope(file: File): Promise<string | null> {
-  if (file.size > ENVELOPE_MAX_FILE_BYTES) return null;
-  try {
-    const w = window as unknown as {
-      OfflineAudioContext?: typeof OfflineAudioContext;
-      webkitOfflineAudioContext?: typeof OfflineAudioContext;
-    };
-    const Ctx = w.OfflineAudioContext ?? w.webkitOfflineAudioContext;
-    if (!Ctx) return null;
-
-    // نفك الصوت بسرعة عينات واطية (8kHz) علشان الذاكرة، ومحتاجين بس مستوى الصوت
-    const ctx = new Ctx(1, 8000, 8000);
-    const audioBuffer = await ctx.decodeAudioData(await file.arrayBuffer());
-
-    const sampleRate = audioBuffer.sampleRate;
-    const win = Math.max(1, Math.floor(sampleRate / ENVELOPE_HZ));
-    const points = Math.ceil(audioBuffer.length / win);
-    if (points <= 0 || points > ENVELOPE_MAX_POINTS) return null;
-
-    const rms = new Float32Array(points);
-    const channels = audioBuffer.numberOfChannels;
-    for (let c = 0; c < channels; c++) {
-      const data = audioBuffer.getChannelData(c);
-      for (let i = 0; i < points; i++) {
-        const start = i * win;
-        const end = Math.min(start + win, data.length);
-        let sum = 0;
-        for (let j = start; j < end; j++) sum += data[j] * data[j];
-        rms[i] += sum / Math.max(1, end - start);
-      }
-    }
-    for (let i = 0; i < points; i++) rms[i] = Math.sqrt(rms[i] / channels);
-
-    // المرجع = المستوى رقم 95% علشان الصوت العادي يطلع نيون واضح، والصمت يفضل صفر
-    const sorted = Float32Array.from(rms).sort();
-    const reference = sorted[Math.min(points - 1, Math.floor(points * 0.95))];
-    if (!reference || reference < 1e-4) return null;
-
-    const bytes = new Uint8Array(points);
-    for (let i = 0; i < points; i++) {
-      let x = rms[i] / reference;
-      if (x < 0.04) x = 0; // صمت
-      x = Math.pow(Math.min(1, x), 0.7);
-      bytes[i] = Math.round(x * 255);
-    }
-
-    let binary = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
-    }
-    return btoa(binary);
-  } catch {
-    return null;
-  }
-}
-
 function readDuration(file: File): Promise<number | null> {
   return new Promise((resolve) => {
     try {
@@ -171,6 +145,12 @@ function readDuration(file: File): Promise<number | null> {
   });
 }
 
+function fmtClock(totalSeconds: number): string {
+  const m = Math.floor(totalSeconds / 60);
+  const s = Math.floor(totalSeconds % 60);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 export function RecordingUploadModal({
   lectureId,
   lecturePath,
@@ -189,14 +169,59 @@ export function RecordingUploadModal({
   const tr = (msg: string | null) => (msg && locale === "en" ? ERROR_EN[msg] ?? msg : msg);
 
   const [title, setTitle] = useState(editing?.title ?? "");
+  const [inputMode, setInputMode] = useState<"file" | "mic">("file");
   const [file, setFile] = useState<File | null>(null);
+  const [recorded, setRecorded] = useState<RecordedAudio | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "analyzing" | "uploading" | "finalizing">("idle");
   const [progress, setProgress] = useState(0);
   const [isPending, startTransition] = useTransition();
   const xhrRef = useRef<XMLHttpRequest | null>(null);
 
-  const busy = phase !== "idle" || isPending;
+  const rec = useMp3Recorder();
+  const recordingActive = rec.state === "recording" || rec.state === "paused";
+  const busy = phase !== "idle" || isPending || recordingActive;
+
+  const previewUrl = useMemo(() => (recorded ? URL.createObjectURL(recorded.file) : null), [recorded]);
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  const micErrorText =
+    rec.error === "denied"
+      ? b.micDenied
+      : rec.error === "nomic"
+        ? b.micNoMic
+        : rec.error === "unsupported"
+          ? b.micUnsupported
+          : rec.error === "failed"
+            ? b.micFailed
+            : null;
+
+  async function switchMode(next: "file" | "mic") {
+    if (busy || next === inputMode) return;
+    await rec.reset();
+    setRecorded(null);
+    setFile(null);
+    setError(null);
+    setInputMode(next);
+  }
+
+  async function handleStop() {
+    const r = await rec.stop();
+    if (!r) return;
+    setRecorded(r);
+    setFile(r.file);
+    if (!title.trim()) setTitle(`${b.defaultName} ${new Date().toISOString().slice(0, 10)}`);
+  }
+
+  async function handleRedo() {
+    await rec.reset();
+    setRecorded(null);
+    setFile(null);
+  }
 
   function putToR2(uploadUrl: string, contentType: string, f: File): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -233,11 +258,18 @@ export function RecordingUploadModal({
         return;
       }
 
-      const duration = await readDuration(file);
-
-      // تحليل علو الصوت للنيون (بيتعمل قبل الرفع، ولو فشل الرفع بيكمّل عادي)
-      setPhase("analyzing");
-      const envelope = await computeEnvelope(file);
+      // تسجيل المايك: المدة وعلو الصوت جاهزين من التسجيل نفسه. ملف مرفوع: بنحسبهم من الملف
+      const fromMic = recorded !== null && recorded.file === file;
+      let duration: number | null;
+      let envelope: string | null;
+      if (fromMic && recorded) {
+        duration = recorded.durationSeconds;
+        envelope = recorded.envelope;
+      } else {
+        duration = await readDuration(file);
+        setPhase("analyzing");
+        envelope = await computeEnvelopeFromFile(file);
+      }
 
       setPhase("uploading");
       setProgress(0);
@@ -290,6 +322,13 @@ export function RecordingUploadModal({
     else handleUpload();
   }
 
+  const tabClass = (active: boolean) =>
+    `flex-1 rounded-lg px-3 py-2 text-xs font-medium border transition disabled:opacity-50 ${
+      active
+        ? "bg-[var(--ice-300)]/20 border-[var(--ice-300)] text-[var(--ice-300)]"
+        : "border-[var(--glass-border)] text-[var(--text-secondary)]"
+    }`;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
       <div className="glass-panel-strong w-full max-w-md rounded-2xl p-5 max-h-[90vh] overflow-y-auto">
@@ -313,7 +352,18 @@ export function RecordingUploadModal({
             <input value={title} onChange={(e) => setTitle(e.target.value)} disabled={busy} className={inputClass} />
           </div>
 
-          {!editing ? (
+          {!editing && (
+            <div className="flex gap-2">
+              <button type="button" disabled={busy} onClick={() => switchMode("file")} className={tabClass(inputMode === "file")}>
+                {b.tabFile}
+              </button>
+              <button type="button" disabled={busy} onClick={() => switchMode("mic")} className={tabClass(inputMode === "mic")}>
+                {b.tabMic}
+              </button>
+            </div>
+          )}
+
+          {!editing && inputMode === "file" && (
             <div className="flex flex-col gap-1.5">
               <label className="text-xs text-[var(--text-muted)]">{b.fileLabel}</label>
               <label className="cursor-pointer rounded-xl border border-dashed border-[var(--glass-border)] px-3 py-4 text-xs text-[var(--text-secondary)] hover:border-[var(--ice-300)] transition text-center">
@@ -328,9 +378,107 @@ export function RecordingUploadModal({
               </label>
               <p className="text-[11px] text-[var(--text-muted)]">{b.formats}</p>
             </div>
-          ) : (
-            <p className="text-[11px] text-[var(--text-muted)]">{b.editHint}</p>
           )}
+
+          {!editing && inputMode === "mic" && (
+            <div className="flex flex-col gap-3 rounded-xl border border-[var(--glass-border)] p-3">
+              {!recordingActive && !recorded && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void rec.start()}
+                    disabled={busy}
+                    className="accent-gradient flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
+                  >
+                    <Mic size={18} />
+                    {b.micStart}
+                  </button>
+                  <p className="text-[11px] text-[var(--text-muted)]">{b.micHint}</p>
+                </>
+              )}
+
+              {recordingActive && (
+                <div className="flex flex-col items-center gap-3">
+                  <div className="relative flex h-24 w-24 items-center justify-center">
+                    <div
+                      className="absolute rounded-full transition-all duration-100"
+                      style={{
+                        width: `${64 + rec.level * 32}px`,
+                        height: `${64 + rec.level * 32}px`,
+                        background: `radial-gradient(circle, rgba(24,200,255,${0.15 + rec.level * 0.5}) 0%, rgba(24,200,255,0) 70%)`,
+                        boxShadow: rec.level > 0.05 ? `0 0 ${10 + rec.level * 34}px rgba(24,200,255,${rec.level * 0.8})` : "none",
+                      }}
+                    />
+                    <div
+                      className="relative flex h-14 w-14 items-center justify-center rounded-full border"
+                      style={{ borderColor: `rgba(24,200,255,${0.3 + rec.level * 0.7})`, color: "#18C8FF" }}
+                    >
+                      <Mic size={24} />
+                    </div>
+                  </div>
+                  <p className="font-mono text-2xl tracking-wider" dir="ltr">
+                    {fmtClock(rec.elapsed)}
+                  </p>
+                  <p className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                    <span className={`h-2 w-2 rounded-full ${rec.state === "recording" ? "bg-red-500 animate-pulse" : "bg-amber-400"}`} />
+                    {rec.state === "recording" ? b.micRecording : b.micPaused}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {rec.state === "recording" ? (
+                      <button
+                        type="button"
+                        onClick={rec.pause}
+                        className="flex items-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--ice-300)] transition"
+                      >
+                        <Pause size={14} />
+                        {b.micPause}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={rec.resume}
+                        className="flex items-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-xs font-medium text-[var(--ice-300)] hover:border-[var(--ice-300)] transition"
+                      >
+                        <Play size={14} />
+                        {b.micResume}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void handleStop()}
+                      className="flex items-center gap-1.5 rounded-lg bg-[var(--danger)] px-3 py-2 text-xs font-semibold text-white hover:brightness-110 transition"
+                    >
+                      <Square size={13} />
+                      {b.micStop}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[var(--text-muted)]">{b.micKeepOpen}</p>
+                </div>
+              )}
+
+              {!recordingActive && recorded && previewUrl && (
+                <div className="flex flex-col gap-2">
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    {b.micPreview} — {fmtClock(recorded.durationSeconds)} • {(recorded.file.size / (1024 * 1024)).toFixed(1)} MB
+                  </p>
+                  <audio src={previewUrl} controls className="w-full" />
+                  <button
+                    type="button"
+                    onClick={() => void handleRedo()}
+                    disabled={busy}
+                    className="self-start flex items-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--ice-300)] transition disabled:opacity-50"
+                  >
+                    <RotateCcw size={13} />
+                    {b.micRedo}
+                  </button>
+                </div>
+              )}
+
+              {micErrorText && <p className="text-xs text-[var(--danger)]">{micErrorText}</p>}
+            </div>
+          )}
+
+          {editing && <p className="text-[11px] text-[var(--text-muted)]">{b.editHint}</p>}
 
           {phase !== "idle" && (
             <div className="flex flex-col gap-1">
@@ -363,7 +511,7 @@ export function RecordingUploadModal({
             </button>
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || (!editing && !file)}
               className="accent-gradient flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
             >
               {!editing && <UploadCloud size={14} />}
