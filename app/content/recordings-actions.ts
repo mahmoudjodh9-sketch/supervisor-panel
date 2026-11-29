@@ -125,6 +125,8 @@ export async function finalizeRecording(
 
   const { error: recError } = await supabase.from("lecture_recordings").insert({
     lecture_item_id: item.id,
+    lecture_id: lectureId,
+    title: cleanTitle,
     r2_account_id: ctx.r2AccountRowId,
     r2_key: key,
     mime_type: mimeType,
