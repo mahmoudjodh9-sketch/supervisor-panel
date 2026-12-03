@@ -8,7 +8,7 @@ export async function getMyChannels(
 ): Promise<{ channels: ChannelRow[]; error: string | null }> {
   const { channels, error } = await getChannels();
   if (error) return { channels: [], error };
-  return { channels: channels.filter((c) => c.supervisorId === supervisorId), error: null };
+  return { channels: channels.filter((c) => c.supervisorIds.includes(supervisorId)), error: null };
 }
 
 /** Distinct level numbers (1-4) where this supervisor has at least one channel. */
@@ -31,11 +31,12 @@ export async function getMyCourseOptions(supervisorId: string): Promise<SimpleCo
 export async function ownsChannel(supervisorId: string, channelId: string): Promise<boolean> {
   const supabase = createServerClient();
   const { data } = await supabase
-    .from("channels")
-    .select("supervisor_id")
-    .eq("id", channelId)
+    .from("channel_supervisors")
+    .select("channel_id")
+    .eq("channel_id", channelId)
+    .eq("supervisor_id", supervisorId)
     .maybeSingle();
-  return data?.supervisor_id === supervisorId;
+  return !!data;
 }
 
 /** True if the course's channel belongs to this supervisor. */

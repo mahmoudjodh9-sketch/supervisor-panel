@@ -22,24 +22,24 @@ export async function getMyPayments(
 ): Promise<{ payments: PaymentRow[]; error: string | null }> {
   const supabase = createServerClient();
 
-  const [paymentsRes, usersRes, coursesRes, channelsRes] = await Promise.all([
+  const [paymentsRes, usersRes, coursesRes, channelsRes, linksRes] = await Promise.all([
     supabase
       .from("payments")
       .select("id, status, note, created_at, confirmed_at, student_id, course_id")
       .order("created_at", { ascending: false }),
     supabase.from("users").select("id, full_name, username"),
     supabase.from("courses").select("id, title, channel_id"),
-    supabase.from("channels").select("id, name, supervisor_id"),
+    supabase.from("channels").select("id, name"),
+    supabase.from("channel_supervisors").select("channel_id").eq("supervisor_id", supervisorId),
   ]);
 
   if (paymentsRes.error) return { payments: [], error: paymentsRes.error.message };
   if (usersRes.error) return { payments: [], error: usersRes.error.message };
   if (coursesRes.error) return { payments: [], error: coursesRes.error.message };
   if (channelsRes.error) return { payments: [], error: channelsRes.error.message };
+  if (linksRes.error) return { payments: [], error: linksRes.error.message };
 
-  const myChannelIds = new Set(
-    (channelsRes.data ?? []).filter((c) => c.supervisor_id === supervisorId).map((c) => c.id)
-  );
+  const myChannelIds = new Set((linksRes.data ?? []).map((l) => (l as { channel_id: string }).channel_id));
   const channelNameById = new Map((channelsRes.data ?? []).map((c) => [c.id, c.name]));
   const userById = new Map((usersRes.data ?? []).map((u) => [u.id, u]));
   const courseById = new Map((coursesRes.data ?? []).map((c) => [c.id, c]));

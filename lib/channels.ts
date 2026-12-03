@@ -5,7 +5,7 @@ export interface ChannelRow {
   name: string;
   logoUrl: string | null;
   supervisorName: string | null;
-  supervisorId: string | null;
+  supervisorIds: string[];
   courseCount: number;
   studentCount: number;
   status: "active" | "hidden";
@@ -26,24 +26,33 @@ export interface SupervisorOption {
 export async function getChannels(): Promise<{ channels: ChannelRow[]; error: string | null }> {
   const supabase = createServerClient();
 
-  const [channelsRes, supervisorsRes, coursesRes, unlocksRes] = await Promise.all([
+  const [channelsRes, supervisorsRes, coursesRes, unlocksRes, linksRes] = await Promise.all([
     supabase
       .from("channels")
       .select(
-        "id, name, logo_image, cover_image, is_active, created_at, supervisor_id, order_index, level_number, color, color_day, color_night"
+        "id, name, logo_image, cover_image, is_active, created_at, order_index, level_number, color, color_day, color_night"
       )
       .order("order_index", { ascending: true, nullsFirst: false }),
     supabase.from("supervisors").select("id, name"),
     supabase.from("courses").select("id, channel_id"),
     supabase.from("subject_unlocks").select("student_id, course_id"),
+    supabase.from("channel_supervisors").select("channel_id, supervisor_id"),
   ]);
 
   if (channelsRes.error) return { channels: [], error: channelsRes.error.message };
   if (supervisorsRes.error) return { channels: [], error: supervisorsRes.error.message };
   if (coursesRes.error) return { channels: [], error: coursesRes.error.message };
   if (unlocksRes.error) return { channels: [], error: unlocksRes.error.message };
+  if (linksRes.error) return { channels: [], error: linksRes.error.message };
 
   const supervisorNameById = new Map((supervisorsRes.data ?? []).map((s) => [s.id, s.name]));
+
+  const supervisorIdsByChannel = new Map<string, string[]>();
+  for (const l of linksRes.data ?? []) {
+    const row = l as { channel_id: string; supervisor_id: string };
+    if (!supervisorIdsByChannel.has(row.channel_id)) supervisorIdsByChannel.set(row.channel_id, []);
+    supervisorIdsByChannel.get(row.channel_id)!.push(row.supervisor_id);
+  }
 
   const courseIdsByChannel = new Map<string, Set<string>>();
   for (const c of coursesRes.data ?? []) {
@@ -70,8 +79,12 @@ export async function getChannels(): Promise<{ channels: ChannelRow[]; error: st
       id: c.id,
       name: c.name,
       logoUrl: c.logo_image,
-      supervisorName: c.supervisor_id ? supervisorNameById.get(c.supervisor_id) ?? null : null,
-      supervisorId: c.supervisor_id ?? null,
+      supervisorName:
+        (supervisorIdsByChannel.get(c.id) ?? [])
+          .map((id) => supervisorNameById.get(id))
+          .filter((n): n is string => !!n)
+          .join("، ") || null,
+      supervisorIds: supervisorIdsByChannel.get(c.id) ?? [],
       courseCount: courseIds.size,
       studentCount: studentIds.size,
       status: c.is_active ? "active" : "hidden",
