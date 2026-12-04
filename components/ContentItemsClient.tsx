@@ -54,6 +54,13 @@ import {
   type QuizAttemptDetail,
 } from "@/app/content/quiz-actions";
 import { QuestionBankModal } from "@/components/QuestionBankModal";
+import {
+  QuestionImagePicker,
+  useImageSession,
+  discardSessionImages,
+  uploadSheetImages,
+} from "@/components/QuestionImagePicker";
+import { SheetImagesInput } from "@/components/SheetImagesInput";
 import { ExtraViewGrants } from "@/components/ExtraViewGrants";
 import { RecordingUploadModal } from "@/components/RecordingUploadModal";
 import { setLectureHasBank } from "@/app/content/bank-actions";
@@ -1531,16 +1538,19 @@ function QuestionForm({
   const { t } = useLocale();
   const [questionText, setQuestionText] = useState(editing?.questionText ?? "");
   const [type, setType] = useState<QuizQuestionType>(editing?.type ?? "mcq");
-  const [options, setOptions] = useState<{ text: string; isCorrect: boolean }[]>(
+  const [options, setOptions] = useState<{ text: string; isCorrect: boolean; imageId: string | null }[]>(
     editing
-      ? editing.options.map((o) => ({ text: o.optionText, isCorrect: o.isCorrect }))
+      ? editing.options.map((o) => ({ text: o.optionText, isCorrect: o.isCorrect, imageId: o.imageId }))
       : [
-          { text: "", isCorrect: true },
-          { text: "", isCorrect: false },
+          { text: "", isCorrect: true, imageId: null },
+          { text: "", isCorrect: false, imageId: null },
         ]
   );
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
+  const imageSession = useImageSession();
+  const [imageId, setImageId] = useState<string | null>(editing?.imageId ?? null);
+  const [explanationImageId, setExplanationImageId] = useState<string | null>(editing?.explanationImageId ?? null);
   const [explanation, setExplanation] = useState(editing?.explanation ?? "");
   const [requirement, setRequirement] = useState(editing?.requirement ?? "");
   // "none" = مستقل، "new" = مجموعة جديدة، أو id مجموعة موجودة
@@ -1562,15 +1572,24 @@ function QuestionForm({
     setType(next);
     if (next === "true_false") {
       setOptions([
-        { text: "صح", isCorrect: true },
-        { text: "خطأ", isCorrect: false },
+        { text: "صح", isCorrect: true, imageId: null },
+        { text: "خطأ", isCorrect: false, imageId: null },
       ]);
     } else {
       setOptions([
-        { text: "", isCorrect: true },
-        { text: "", isCorrect: false },
+        { text: "", isCorrect: true, imageId: null },
+        { text: "", isCorrect: false, imageId: null },
       ]);
     }
+  }
+
+  function setOptionImage(idx: number, id: string | null) {
+    setOptions((prev) => prev.map((o, i) => (i === idx ? { ...o, imageId: id } : o)));
+  }
+
+  async function handleCancel() {
+    await discardSessionImages(imageSession);
+    onCancel();
   }
 
   function updateOption(idx: number, text: string) {
@@ -1583,7 +1602,7 @@ function QuestionForm({
 
   function addOption() {
     if (options.length >= 4) return;
-    setOptions((prev) => [...prev, { text: "", isCorrect: false }]);
+    setOptions((prev) => [...prev, { text: "", isCorrect: false, imageId: null }]);
   }
 
   function removeOption(idx: number) {
@@ -1594,7 +1613,7 @@ function QuestionForm({
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!questionText.trim()) return setError(t.content.quiz.questionRequired);
-    const cleanOptions = options.filter((o) => o.text.trim().length > 0);
+    const cleanOptions = options.filter((o) => o.text.trim().length > 0 || o.imageId);
     if (cleanOptions.length < 2) return setError(t.content.quiz.optionsRequired);
     if (!cleanOptions.some((o) => o.isCorrect)) return setError(t.content.quiz.correctRequired);
     const isGrouped = groupChoice !== "none";
@@ -1603,6 +1622,8 @@ function QuestionForm({
       explanation: explanation.trim(),
       requirement: isGrouped ? requirement.trim() : "",
       groupId: isGrouped ? (groupChoice === "new" ? crypto.randomUUID() : groupChoice) : null,
+      imageId,
+      explanationImageId,
     };
     setError(null);
 
@@ -1629,6 +1650,13 @@ function QuestionForm({
         placeholder={t.content.quiz.questionText}
         rows={2}
         className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition resize-none"
+      />
+      <QuestionImagePicker
+        lectureId={lectureId}
+        imageId={imageId}
+        onChange={setImageId}
+        session={imageSession}
+        label="صورة للسؤال (اختياري)"
       />
 
       <div className="flex gap-2">
@@ -1674,6 +1702,16 @@ function QuestionForm({
               placeholder={`${t.content.quiz.option} ${idx + 1}`}
               className="flex-1 min-w-0 rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition disabled:opacity-60"
             />
+            {type === "mcq" && (
+              <QuestionImagePicker
+                lectureId={lectureId}
+                imageId={o.imageId}
+                onChange={(id) => setOptionImage(idx, id)}
+                session={imageSession}
+                label="صورة للاختيار"
+                compact
+              />
+            )}
             {type === "mcq" && options.length > 2 && (
               <button
                 type="button"
@@ -1733,6 +1771,13 @@ function QuestionForm({
           rows={2}
           className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition resize-none"
         />
+        <QuestionImagePicker
+          lectureId={lectureId}
+          imageId={explanationImageId}
+          onChange={setExplanationImageId}
+          session={imageSession}
+          label="صورة للإجابة / التعليل (اختياري)"
+        />
       </div>
 
       {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
@@ -1740,7 +1785,7 @@ function QuestionForm({
       <div className="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
-          onClick={onCancel}
+          onClick={handleCancel}
           className="rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
         >
           {t.content.cancel}
@@ -1769,6 +1814,8 @@ function UploadSheetForm({
   const { t } = useLocale();
   const [file, setFile] = useState<File | null>(null);
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [images, setImages] = useState<File[]>([]);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<number | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -1778,13 +1825,25 @@ function UploadSheetForm({
     setError(null);
     setSuccess(null);
     startTransition(async () => {
-      const res = await uploadQuizSheet(lectureId, file, replaceExisting, lecturePath);
+      // الصور (لو فيه) بتترفع الأول مباشرة لـR2، وبعدها الشيت بيتبعت مع أسماء الصور
+      let imageMap: Record<string, string> | undefined;
+      if (images.length > 0) {
+        const up = await uploadSheetImages(lectureId, images, (done, total) => setProgress({ done, total }));
+        setProgress(null);
+        if (up.error) {
+          setError(up.error);
+          return;
+        }
+        imageMap = up.map;
+      }
+      const res = await uploadQuizSheet(lectureId, file, replaceExisting, lecturePath, imageMap);
       if (res.error) {
         setError(res.error);
         return;
       }
       setSuccess(res.imported ?? 0);
       setFile(null);
+      setImages([]);
       onDone();
     });
   }
@@ -1802,6 +1861,8 @@ function UploadSheetForm({
       </label>
 
       <p className="text-[11px] text-[var(--text-muted)]">{t.content.quiz.uploadSheetHint}</p>
+
+      <SheetImagesInput files={images} onChange={setImages} disabled={isPending} />
 
       <label className="flex items-center gap-2 cursor-pointer select-none">
         <input
@@ -1826,7 +1887,11 @@ function UploadSheetForm({
         className="accent-gradient flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
       >
         <UploadCloud size={16} />
-        {isPending ? t.content.quiz.uploading : t.content.quiz.uploadSheetButton}
+        {isPending
+          ? progress
+            ? `${progress.done}/${progress.total}`
+            : t.content.quiz.uploading
+          : t.content.quiz.uploadSheetButton}
       </button>
     </div>
   );

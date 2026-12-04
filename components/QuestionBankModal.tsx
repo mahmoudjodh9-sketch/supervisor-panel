@@ -19,6 +19,13 @@ import {
   type BankOrderMode,
 } from "@/app/content/bank-actions";
 import type { LectureItemRow } from "@/lib/content";
+import {
+  QuestionImagePicker,
+  useImageSession,
+  discardSessionImages,
+  uploadSheetImages,
+} from "@/components/QuestionImagePicker";
+import { SheetImagesInput } from "@/components/SheetImagesInput";
 
 const inputClass =
   "w-full rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition";
@@ -355,14 +362,18 @@ function BankQuestionForm({
   };
   const [type, setType] = useState<BankQuestionType>(editing?.type ?? "mcq");
   const [questionText, setQuestionText] = useState(editing?.questionText ?? "");
-  const [options, setOptions] = useState<{ text: string; isCorrect: boolean }[]>(
+  const [options, setOptions] = useState<{ text: string; isCorrect: boolean; imageId: string | null }[]>(
     editing && editing.type !== "essay" && editing.options.length > 0
-      ? editing.options.map((o) => ({ text: o.optionText, isCorrect: o.isCorrect }))
+      ? editing.options.map((o) => ({ text: o.optionText, isCorrect: o.isCorrect, imageId: o.imageId }))
       : [
-          { text: "", isCorrect: true },
-          { text: "", isCorrect: false },
+          { text: "", isCorrect: true, imageId: null },
+          { text: "", isCorrect: false, imageId: null },
         ]
   );
+  const imageSession = useImageSession();
+  const [imageId, setImageId] = useState<string | null>(editing?.imageId ?? null);
+  const [answerImageId, setAnswerImageId] = useState<string | null>(editing?.answerImageId ?? null);
+  const [explanationImageId, setExplanationImageId] = useState<string | null>(editing?.explanationImageId ?? null);
   const [answerText, setAnswerText] = useState(editing?.answerText ?? "");
   const [explanation, setExplanation] = useState(editing?.explanation ?? "");
   const [requirement, setRequirement] = useState(editing?.requirement ?? "");
@@ -387,15 +398,24 @@ function BankQuestionForm({
     setType(next);
     if (next === "true_false") {
       setOptions([
-        { text: "صح", isCorrect: true },
-        { text: "غلط", isCorrect: false },
+        { text: "صح", isCorrect: true, imageId: null },
+        { text: "غلط", isCorrect: false, imageId: null },
       ]);
     } else if (next === "mcq" && type === "true_false") {
       setOptions([
-        { text: "", isCorrect: true },
-        { text: "", isCorrect: false },
+        { text: "", isCorrect: true, imageId: null },
+        { text: "", isCorrect: false, imageId: null },
       ]);
     }
+  }
+
+  function setOptionImage(idx: number, id: string | null) {
+    setOptions((prev) => prev.map((o, i) => (i === idx ? { ...o, imageId: id } : o)));
+  }
+
+  async function handleCancel() {
+    await discardSessionImages(imageSession);
+    onCancel();
   }
 
   function setCorrect(idx: number) {
@@ -407,7 +427,7 @@ function BankQuestionForm({
   }
 
   function addOption() {
-    setOptions((prev) => (prev.length >= 4 ? prev : [...prev, { text: "", isCorrect: false }]));
+    setOptions((prev) => (prev.length >= 4 ? prev : [...prev, { text: "", isCorrect: false, imageId: null }]));
   }
 
   function removeOption(idx: number) {
@@ -433,6 +453,9 @@ function BankQuestionForm({
       explanation,
       requirement: isGrouped ? requirement : "",
       groupId: isGrouped ? (groupChoice === "new" ? crypto.randomUUID() : groupChoice) : null,
+      imageId,
+      answerImageId: type === "essay" ? answerImageId : null,
+      explanationImageId,
     };
 
     startTransition(async () => {
@@ -494,6 +517,13 @@ function BankQuestionForm({
         rows={3}
         className={inputClass}
       />
+      <QuestionImagePicker
+        lectureId={lectureId}
+        imageId={imageId}
+        onChange={setImageId}
+        session={imageSession}
+        label={locale === "ar" ? "صورة للسؤال (اختياري)" : "Question image (optional)"}
+      />
 
       {groupChoice !== "none" && (
         <input
@@ -505,13 +535,22 @@ function BankQuestionForm({
       )}
 
       {type === "essay" ? (
-        <textarea
-          value={answerText}
-          onChange={(e) => setAnswerText(e.target.value)}
-          placeholder={b.answerPlaceholder}
-          rows={3}
-          className={inputClass}
-        />
+        <div className="flex flex-col gap-2">
+          <textarea
+            value={answerText}
+            onChange={(e) => setAnswerText(e.target.value)}
+            placeholder={b.answerPlaceholder}
+            rows={3}
+            className={inputClass}
+          />
+          <QuestionImagePicker
+            lectureId={lectureId}
+            imageId={answerImageId}
+            onChange={setAnswerImageId}
+            session={imageSession}
+            label={locale === "ar" ? "صورة للإجابة (اختياري)" : "Answer image (optional)"}
+          />
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
           {options.map((o, idx) => (
@@ -531,6 +570,16 @@ function BankQuestionForm({
                 placeholder={`${b.optionN} ${idx + 1}`}
                 className={`${inputClass} flex-1 min-w-0 disabled:opacity-60`}
               />
+              {type === "mcq" && (
+                <QuestionImagePicker
+                  lectureId={lectureId}
+                  imageId={o.imageId}
+                  onChange={(id) => setOptionImage(idx, id)}
+                  session={imageSession}
+                  label={locale === "ar" ? "صورة للاختيار" : "Option image"}
+                  compact
+                />
+              )}
               {type === "mcq" && options.length > 2 && (
                 <button
                   type="button"
@@ -562,13 +611,20 @@ function BankQuestionForm({
         rows={2}
         className={inputClass}
       />
+      <QuestionImagePicker
+        lectureId={lectureId}
+        imageId={explanationImageId}
+        onChange={setExplanationImageId}
+        session={imageSession}
+        label={locale === "ar" ? "صورة للتعليل (اختياري)" : "Explanation image (optional)"}
+      />
 
       {error && <p className="text-xs text-[var(--danger)]">{error}</p>}
 
       <div className="flex items-center justify-end gap-2 pt-1">
         <button
           type="button"
-          onClick={onCancel}
+          onClick={handleCancel}
           className="rounded-lg px-3 py-2 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition"
         >
           {t.content.cancel}
@@ -602,6 +658,8 @@ function BankUploadForm({
   const b = TXT[locale];
   const [file, setFile] = useState<File | null>(null);
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [images, setImages] = useState<File[]>([]);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
@@ -609,12 +667,24 @@ function BankUploadForm({
     if (!file) return;
     setError(null);
     startTransition(async () => {
-      const res = await uploadBankSheet(lectureId, file, replaceExisting, lecturePath);
+      // الصور (لو فيه) بتترفع الأول مباشرة لـR2، وبعدها الشيت بيتبعت مع أسماء الصور
+      let imageMap: Record<string, string> | undefined;
+      if (images.length > 0) {
+        const up = await uploadSheetImages(lectureId, images, (done, total) => setProgress({ done, total }));
+        setProgress(null);
+        if (up.error) {
+          setError(up.error);
+          return;
+        }
+        imageMap = up.map;
+      }
+      const res = await uploadBankSheet(lectureId, file, replaceExisting, lecturePath, imageMap);
       if (res.error) {
         setError(translateError(res.error, locale));
         return;
       }
       setFile(null);
+      setImages([]);
       onDone();
     });
   }
@@ -632,6 +702,8 @@ function BankUploadForm({
       </label>
 
       <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{b.sheetHint}</p>
+
+      <SheetImagesInput files={images} onChange={setImages} disabled={isPending} withAnswerImage />
 
       <label className="flex items-center gap-2 cursor-pointer select-none">
         <input
@@ -651,7 +723,7 @@ function BankUploadForm({
         className="accent-gradient flex items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-110 disabled:opacity-60"
       >
         <UploadCloud size={16} />
-        {isPending ? b.uploading : b.upload}
+        {isPending ? (progress ? `${progress.done}/${progress.total}` : b.uploading) : b.upload}
       </button>
     </div>
   );

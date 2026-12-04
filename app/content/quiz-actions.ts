@@ -3,6 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { createServerClient } from "@/lib/supabase/server";
 import { randomUUID } from "crypto";
+import {
+  deleteUnreferencedImages,
+  buildSheetImageLookup,
+  lookupSheetImage,
+  type SheetImageMap,
+} from "@/lib/question-images";
 
 type ActionResult = { error: string | null };
 
@@ -13,6 +19,7 @@ export interface QuizOptionRow {
   optionText: string;
   isCorrect: boolean;
   orderIndex: number;
+  imageId: string | null;
 }
 
 export interface QuizQuestionRow {
@@ -25,6 +32,8 @@ export interface QuizQuestionRow {
   requirement: string | null;
   groupId: string | null;
   groupOrder: number;
+  imageId: string | null;
+  explanationImageId: string | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -421,13 +430,13 @@ export async function fetchQuizQuestions(
   const [questionsRes, optionsRes] = await Promise.all([
     supabase
       .from("quiz_questions")
-      .select("id, question_text, type, order_index, explanation, requirement, group_id, group_order")
+      .select("id, question_text, type, order_index, explanation, requirement, group_id, group_order, image_id, explanation_image_id")
       .eq("lecture_id", lectureId)
       .eq("is_archived", false)
       .order("order_index", { ascending: true, nullsFirst: false }),
     supabase
       .from("quiz_options")
-      .select("id, question_id, option_text, is_correct, order_index")
+      .select("id, question_id, option_text, is_correct, order_index, image_id")
       .order("order_index", { ascending: true, nullsFirst: false }),
   ]);
 
@@ -436,13 +445,21 @@ export async function fetchQuizQuestions(
 
   const optionsByQuestion = new Map<string, QuizOptionRow[]>();
   for (const o of optionsRes.data ?? []) {
-    const row = o as { id: string; question_id: string; option_text: string; is_correct: boolean; order_index: number };
+    const row = o as {
+      id: string;
+      question_id: string;
+      option_text: string;
+      is_correct: boolean;
+      order_index: number;
+      image_id: string | null;
+    };
     if (!optionsByQuestion.has(row.question_id)) optionsByQuestion.set(row.question_id, []);
     optionsByQuestion.get(row.question_id)!.push({
       id: row.id,
       optionText: row.option_text,
       isCorrect: row.is_correct,
       orderIndex: row.order_index ?? 0,
+      imageId: row.image_id ?? null,
     });
   }
 
@@ -455,6 +472,8 @@ export async function fetchQuizQuestions(
     requirement: q.requirement ?? null,
     groupId: q.group_id ?? null,
     groupOrder: q.group_order ?? 0,
+    imageId: q.image_id ?? null,
+    explanationImageId: q.explanation_image_id ?? null,
     options: (optionsByQuestion.get(q.id) ?? []).sort((a, b) => a.orderIndex - b.orderIndex),
   }));
 
@@ -468,13 +487,16 @@ export async function fetchQuizQuestions(
 interface OptionInput {
   text: string;
   isCorrect: boolean;
+  imageId?: string | null;
 }
 
 export interface QuestionExtras {
-    explanation?: string;
-    requirement?: string;
-    groupId?: string | null;
-  }
+  explanation?: string;
+  requirement?: string;
+  groupId?: string | null;
+  imageId?: string | null;
+  explanationImageId?: string | null;
+}
 
 export async function createQuizQuestion(
   lectureId: string,
@@ -495,16 +517,6 @@ export async function createQuizQuestion(
   const groupId = extras?.groupId ?? null;
   if ((requirement && !groupId) || (!requirement && groupId)) {
     return { error: "المطلوب واسم المجموعة لازم يتحددوا مع بعض" };
-  }
-  
-  const patch: Record<string, unknown> = {
-    question_text: questionText.trim(),
-    type,
-  };
-  if (extras) {
-    patch.explanation = extras.explanation?.trim() || null;
-    patch.requirement = requirement || null;
-    patch.group_id = groupId;
   }
 
   const { data: maxRow } = await supabase
@@ -527,6 +539,8 @@ export async function createQuizQuestion(
       requirement: requirement || null,
       group_id: groupId,
       group_order: nextOrderIndex,
+      image_id: extras?.imageId ?? null,
+      explanation_image_id: extras?.explanationImageId ?? null,
     })
     .select("id")
     .single();
@@ -539,6 +553,7 @@ export async function createQuizQuestion(
       option_text: o.text.trim(),
       is_correct: o.isCorrect,
       order_index: idx,
+      image_id: o.imageId ?? null,
     }))
   );
 
@@ -570,6 +585,19 @@ export async function updateQuizQuestion(
     return { error: "المطلوب واسم المجموعة لازم يتحددوا مع بعض" };
   }
 
+  // صور السؤال والاختيارات القديمة: بعد الحفظ بنمسح اللي اتشالت (الأسئلة المؤرشفة بتفضل شايلة صورها)
+  const { data: oldQ } = await supabase
+    .from("quiz_questions")
+    .select("image_id, explanation_image_id")
+    .eq("id", questionId)
+    .maybeSingle();
+  const { data: oldOpts } = await supabase.from("quiz_options").select("image_id").eq("question_id", questionId);
+  const oldImageIds: (string | null)[] = [
+    oldQ?.image_id ?? null,
+    oldQ?.explanation_image_id ?? null,
+    ...((oldOpts ?? []) as { image_id: string | null }[]).map((o) => o.image_id),
+  ];
+
   const patch: Record<string, unknown> = {
     question_text: questionText.trim(),
     type,
@@ -578,6 +606,8 @@ export async function updateQuizQuestion(
     patch.explanation = extras.explanation?.trim() || null;
     patch.requirement = requirement || null;
     patch.group_id = groupId;
+    patch.image_id = extras.imageId ?? null;
+    patch.explanation_image_id = extras.explanationImageId ?? null;
   }
 
   const { error: qError } = await supabase
@@ -596,9 +626,12 @@ export async function updateQuizQuestion(
       option_text: o.text.trim(),
       is_correct: o.isCorrect,
       order_index: idx,
+      image_id: o.imageId ?? null,
     }))
   );
   if (insertError) return { error: insertError.message };
+
+  await deleteUnreferencedImages(oldImageIds);
 
   revalidatePath(lecturePath);
   return { error: null };
@@ -628,15 +661,39 @@ interface SheetRow {
   option_4?: string;
   correct_option?: string | number;
   explanation?: string;
-  requirement?: string | number;
-  group_id?: string;
+  group_id?: string | number;
+  requirement?: string;
+  // أعمدة الصور (اختيارية): اسم ملف الصورة اللي اترفعت مع الشيت
+  question_image?: string;
+  explanation_image?: string;
+  option_1_image?: string;
+  option_2_image?: string;
+  option_3_image?: string;
+  option_4_image?: string;
 }
 
+/**
+ * imageMap: أسماء الصور اللي اترفعت مع الشيت (من المتصفح) → ids. أي صورة اترفعت وما اتستخدمتش
+ * (أو لو الاستيراد فشل) بتتمسح هنا علشان ما تفضلش يتيمة على R2.
+ */
 export async function uploadQuizSheet(
   lectureId: string,
   file: File,
   replaceExisting: boolean,
-  lecturePath: string
+  lecturePath: string,
+  imageMap?: SheetImageMap
+): Promise<ActionResult & { imported?: number }> {
+  const result = await importQuizSheet(lectureId, file, replaceExisting, lecturePath, imageMap);
+  if (imageMap) await deleteUnreferencedImages(Object.values(imageMap));
+  return result;
+}
+
+async function importQuizSheet(
+  lectureId: string,
+  file: File,
+  replaceExisting: boolean,
+  lecturePath: string,
+  imageMap?: SheetImageMap
 ): Promise<ActionResult & { imported?: number }> {
   const supabase = createServerClient();
 
@@ -658,14 +715,19 @@ export async function uploadQuizSheet(
 
   if (rows.length === 0) return { error: "لا توجد صفوف في الملف" };
 
+  const { lookup, error: lookupError } = await buildSheetImageLookup(lectureId, imageMap);
+  if (lookupError) return { error: lookupError };
+
   // نتحقق من كل الصفوف الأول قبل ما نكتب أي حاجة في الداتابيز
   const parsed: {
     questionText: string;
     type: QuizQuestionType;
     options: OptionInput[];
-    explanation?: string;
-    requirement?: string;
-    groupLabel?: string;
+    explanation: string;
+    requirement: string;
+    groupLabel: string;
+    imageId: string | null;
+    explanationImageId: string | null;
   }[] = [];
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
@@ -683,6 +745,11 @@ export async function uploadQuizSheet(
       return { error: `صف ${rowNum}: النوع لازم يكون mcq أو true_false` };
     }
 
+    const qImg = lookupSheetImage(lookup, row.question_image);
+    if (qImg.missing) return { error: `صف ${rowNum}: الصورة "${qImg.missing}" (question_image) مش موجودة وسط الصور المرفوعة` };
+    const eImg = lookupSheetImage(lookup, row.explanation_image);
+    if (eImg.missing) return { error: `صف ${rowNum}: الصورة "${eImg.missing}" (explanation_image) مش موجودة وسط الصور المرفوعة` };
+
     let options: OptionInput[];
     const correctIndex = parseInt(String(row.correct_option ?? ""), 10);
 
@@ -695,17 +762,39 @@ export async function uploadQuizSheet(
         { text: "خطأ", isCorrect: correctIndex === 2 },
       ];
     } else {
-      const rawOptions = [row.option_1, row.option_2, row.option_3, row.option_4]
-        .map((o) => String(o ?? "").trim())
-        .filter((o) => o.length > 0);
+      // الاختيار موجود لو فيه نص أو صورة (ممكن يبقى صورة بس)
+      const optionCells: [unknown, unknown, string][] = [
+        [row.option_1, row.option_1_image, "option_1_image"],
+        [row.option_2, row.option_2_image, "option_2_image"],
+        [row.option_3, row.option_3_image, "option_3_image"],
+        [row.option_4, row.option_4_image, "option_4_image"],
+      ];
+      const rawOptions: { text: string; imageId: string | null }[] = [];
+      for (const [textCell, imageCell, columnName] of optionCells) {
+        const text = String(textCell ?? "").trim();
+        const img = lookupSheetImage(lookup, imageCell);
+        if (img.missing) {
+          return { error: `صف ${rowNum}: الصورة "${img.missing}" (${columnName}) مش موجودة وسط الصور المرفوعة` };
+        }
+        if (text || img.imageId) rawOptions.push({ text, imageId: img.imageId });
+      }
       if (rawOptions.length < 2) return { error: `صف ${rowNum}: لازم خيارين على الأقل` };
       if (!correctIndex || correctIndex < 1 || correctIndex > rawOptions.length) {
         return { error: `صف ${rowNum}: correct_option غير صحيح` };
       }
-      options = rawOptions.map((text, idx) => ({ text, isCorrect: idx + 1 === correctIndex }));
+      options = rawOptions.map((o, idx) => ({ text: o.text, isCorrect: idx + 1 === correctIndex, imageId: o.imageId }));
     }
 
-    parsed.push({ questionText, type: rawType as QuizQuestionType, options, explanation, requirement, groupLabel });
+    parsed.push({
+      questionText,
+      type: rawType as QuizQuestionType,
+      options,
+      explanation,
+      requirement,
+      groupLabel,
+      imageId: qImg.imageId,
+      explanationImageId: eImg.imageId,
+    });
   }
 
   if (replaceExisting) {
@@ -726,20 +815,19 @@ export async function uploadQuizSheet(
     .limit(1)
     .maybeSingle();
   let nextOrderIndex = (maxRow?.order_index ?? -1) + 1;
-
   const groupIds = new Map<string, string>();
   const groupOrders = new Map<string, number>();
 
   for (const q of parsed) {
-      let groupId: string | null = null;
-      let groupOrder = 0;
-      if (q.groupLabel) {
-        if (!groupIds.has(q.groupLabel)) groupIds.set(q.groupLabel, randomUUID());
-        groupId = groupIds.get(q.groupLabel)!;
-        groupOrder = groupOrders.get(q.groupLabel) ?? 0;
-        groupOrders.set(q.groupLabel, groupOrder + 1);
-      }
-      const { data: question, error: qError } = await supabase
+    let groupId: string | null = null;
+    let groupOrder = 0;
+    if (q.groupLabel) {
+      if (!groupIds.has(q.groupLabel)) groupIds.set(q.groupLabel, randomUUID());
+      groupId = groupIds.get(q.groupLabel)!;
+      groupOrder = (groupOrders.get(q.groupLabel) ?? 0);
+      groupOrders.set(q.groupLabel, groupOrder + 1);
+    }
+    const { data: question, error: qError } = await supabase
       .from("quiz_questions")
       .insert({
         lecture_id: lectureId,
@@ -750,6 +838,8 @@ export async function uploadQuizSheet(
         requirement: q.requirement || null,
         group_id: groupId,
         group_order: groupOrder,
+        image_id: q.imageId,
+        explanation_image_id: q.explanationImageId,
       })
       .select("id")
       .single();
@@ -761,6 +851,7 @@ export async function uploadQuizSheet(
         option_text: o.text,
         is_correct: o.isCorrect,
         order_index: idx,
+        image_id: o.imageId ?? null,
       }))
     );
     if (optError) return { error: optError.message };
