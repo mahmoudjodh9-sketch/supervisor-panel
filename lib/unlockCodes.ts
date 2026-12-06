@@ -10,6 +10,8 @@ export interface UnlockCodeRow {
   expiresAt: string | null;
   isActive: boolean;
   createdAt: string;
+  kind: "shared" | "individual";
+  batchLabel: string | null;
 }
 
 export interface LectureOption {
@@ -25,7 +27,7 @@ export async function getUnlockCodesForCourse(
   const [codesRes, lecturesRes] = await Promise.all([
     supabase
       .from("unlock_codes")
-      .select("id, code, lecture_id, max_uses, used_count, expires_at, is_active, created_at")
+      .select("id, code, lecture_id, max_uses, used_count, expires_at, is_active, created_at, kind, batch_label")
       .eq("course_id", courseId)
       .order("created_at", { ascending: false }),
     supabase.from("lectures").select("id, title").eq("course_id", courseId),
@@ -46,6 +48,8 @@ export async function getUnlockCodesForCourse(
     expiresAt: c.expires_at,
     isActive: c.is_active ?? true,
     createdAt: c.created_at,
+    kind: c.kind === "individual" ? "individual" : "shared",
+    batchLabel: c.batch_label ?? null,
   }));
 
   return { codes, error: null };

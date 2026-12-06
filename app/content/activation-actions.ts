@@ -71,25 +71,85 @@ export async function activateCourseForStudent(
   return { error: null };
 }
 
-export async function createUnlockCode(formData: FormData, channelPath: string): Promise<ActionResult> {
+export type CreateCodeResult = { error: string | null; createdCodes?: string[] };
+
+const MAX_BATCH = 200;
+
+export async function createUnlockCode(formData: FormData, channelPath: string): Promise<CreateCodeResult> {
   const supabase = createServerClient();
 
   const courseId = String(formData.get("courseId") || "");
   const lectureId = String(formData.get("lectureId") || "").trim() || null;
-  const customCode = String(formData.get("code") || "").trim().toUpperCase();
+  const kind = formData.get("kind") === "individual" ? "individual" : "shared";
+  const customCode = String(formData.get("code") || "").replace(/\s/g, "").toUpperCase();
   const maxUsesRaw = String(formData.get("maxUses") || "").trim();
   const expiresAtRaw = String(formData.get("expiresAt") || "").trim();
+  const batchLabel = String(formData.get("batchLabel") || "").trim() || null;
+  const countRaw = Number(formData.get("count") || 1);
 
   if (!courseId) return { error: "الدورة مطلوبة" };
 
+  if (lectureId) {
+    const { data: lecture } = await supabase
+      .from("lectures")
+      .select("id")
+      .eq("id", lectureId)
+      .eq("course_id", courseId)
+      .maybeSingle();
+    if (!lecture) return { error: "المحاضرة دي مش تابعة للدورة دي" };
+  }
+
+  const expiresAt = expiresAtRaw ? new Date(expiresAtRaw).toISOString() : null;
+
+  // ---- كود فردي: دفعة أكواد، كل كود استخدام واحد
+  if (kind === "individual") {
+    if (!Number.isFinite(countRaw) || countRaw < 1 || countRaw > MAX_BATCH) {
+      return { error: `عدد الأكواد لازم يكون من 1 إلى ${MAX_BATCH}` };
+    }
+    const count = Math.floor(countRaw);
+
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const codes = new Set<string>();
+      while (codes.size < count) codes.add(randomCode());
+      const list = Array.from(codes);
+
+      const { error } = await supabase.from("unlock_codes").insert(
+        list.map((code) => ({
+          code,
+          course_id: courseId,
+          lecture_id: lectureId,
+          kind: "individual",
+          batch_label: batchLabel,
+          max_uses: 1,
+          used_count: 0,
+          expires_at: expiresAt,
+          is_active: true,
+        }))
+      );
+
+      if (!error) {
+        revalidatePath(channelPath);
+        return { error: null, createdCodes: list };
+      }
+      const duplicate = error.message.includes("duplicate") || error.message.includes("unique");
+      if (!duplicate || attempt === 2) return { error: error.message };
+    }
+    return { error: "تعذر إنشاء الأكواد" };
+  }
+
+  // ---- كود موحد: كود واحد لعدد طلاب (حد استخدام اختياري)
   const code = customCode || randomCode();
   const maxUses = maxUsesRaw ? Number(maxUsesRaw) : null;
-  const expiresAt = expiresAtRaw ? new Date(expiresAtRaw).toISOString() : null;
+  if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
+    return { error: "حد الاستخدام لازم يكون رقم أكبر من صفر" };
+  }
 
   const { error } = await supabase.from("unlock_codes").insert({
     code,
     course_id: courseId,
     lecture_id: lectureId,
+    kind: "shared",
+    batch_label: null,
     max_uses: maxUses,
     used_count: 0,
     expires_at: expiresAt,
@@ -104,7 +164,7 @@ export async function createUnlockCode(formData: FormData, channelPath: string):
   }
 
   revalidatePath(channelPath);
-  return { error: null };
+  return { error: null, createdCodes: [code] };
 }
 
 export async function toggleUnlockCodeActive(

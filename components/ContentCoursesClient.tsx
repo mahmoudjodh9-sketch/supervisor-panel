@@ -18,6 +18,7 @@ import {
   Landmark,
   Users,
   ImagePlus,
+  Download,
 } from "lucide-react";
 import { useLocale } from "@/contexts/LocaleContext";
 import { AppShell } from "@/components/AppShell";
@@ -634,6 +635,11 @@ function UnlockCodesModal({
 
   const [scope, setScope] = useState<"course" | "lecture">("course");
   const [lectureId, setLectureId] = useState("");
+  const [kind, setKind] = useState<"shared" | "individual">("shared");
+  const [count, setCount] = useState("10");
+  const [batchLabel, setBatchLabel] = useState("");
+  const [createdCodes, setCreatedCodes] = useState<string[] | null>(null);
+  const [copiedAll, setCopiedAll] = useState(false);
   const [customCode, setCustomCode] = useState("");
   const [maxUses, setMaxUses] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
@@ -674,8 +680,14 @@ function UnlockCodesModal({
       }
       formData.set("lectureId", lectureId);
     }
-    if (customCode) formData.set("code", customCode);
-    if (maxUses) formData.set("maxUses", maxUses);
+    formData.set("kind", kind);
+    if (kind === "individual") {
+      formData.set("count", count || "1");
+      if (batchLabel) formData.set("batchLabel", batchLabel);
+    } else {
+      if (customCode) formData.set("code", customCode);
+      if (maxUses) formData.set("maxUses", maxUses);
+    }
     if (expiresAt) formData.set("expiresAt", expiresAt);
 
     startTransition(async () => {
@@ -684,6 +696,7 @@ function UnlockCodesModal({
         setCreateError(res.error);
         return;
       }
+      setCreatedCodes(kind === "individual" ? res.createdCodes ?? null : null);
       setCustomCode("");
       setMaxUses("");
       setExpiresAt("");
@@ -691,6 +704,32 @@ function UnlockCodesModal({
       reload();
     });
   }
+
+  async function handleCopyAll(list: string[]) {
+    try {
+      await navigator.clipboard.writeText(list.join("\n"));
+      setCopiedAll(true);
+      setTimeout(() => setCopiedAll(false), 1500);
+    } catch {
+      // clipboard unavailable — silently ignore
+    }
+  }
+
+  function handleDownloadCsv(list: string[], label: string | null) {
+    const scopeTitle = scope === "lecture" ? lectures.find((l) => l.id === lectureId)?.title ?? "" : course.title;
+    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const rows = ["code,scope,batch", ...list.map((c) => [c, esc(scopeTitle), esc(label ?? "")].join(","))];
+    const blob = new Blob(["\uFEFF" + rows.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `codes-${(label ?? "batch").replace(/[^\w\u0600-\u06FF-]+/g, "_")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const unusedIndividual =
+    codes?.filter((c) => c.kind === "individual" && c.isActive && c.usedCount < (c.maxUses ?? 1)).map((c) => c.code) ?? [];
 
   function handleToggle(code: UnlockCodeRow) {
     setPendingId(code.id);
@@ -779,21 +818,59 @@ function UnlockCodesModal({
             </select>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={customCode}
-              onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
-              placeholder={t.content.courses.customCodePlaceholder}
-              dir="ltr"
-              className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--ice-300)] transition"
-            />
-            <input
-              value={maxUses}
-              onChange={(e) => setMaxUses(e.target.value.replace(/\D/g, ""))}
-              placeholder={t.content.courses.maxUsesPlaceholder}
-              className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition"
-            />
+          <div className="flex gap-2">
+            {(["shared", "individual"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setKind(k)}
+                className={`flex-1 rounded-lg px-3 py-2 text-xs font-medium border transition ${
+                  kind === k
+                    ? "bg-[var(--ice-300)]/20 border-[var(--ice-300)] text-[var(--ice-300)]"
+                    : "border-[var(--glass-border)] text-[var(--text-secondary)]"
+                }`}
+              >
+                {k === "shared" ? t.content.courses.kindShared : t.content.courses.kindIndividual}
+              </button>
+            ))}
           </div>
+
+          {kind === "shared" ? (
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={customCode}
+                onChange={(e) => setCustomCode(e.target.value.toUpperCase())}
+                placeholder={t.content.courses.customCodePlaceholder}
+                dir="ltr"
+                className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--ice-300)] transition"
+              />
+              <input
+                value={maxUses}
+                onChange={(e) => setMaxUses(e.target.value.replace(/\D/g, ""))}
+                placeholder={t.content.courses.maxUsesPlaceholder}
+                className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition"
+              />
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              <p className="text-[11px] text-[var(--text-muted)]">{t.content.courses.individualHint}</p>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  value={count}
+                  onChange={(e) => setCount(e.target.value.replace(/\D/g, ""))}
+                  placeholder={t.content.courses.countPlaceholder}
+                  inputMode="numeric"
+                  className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition"
+                />
+                <input
+                  value={batchLabel}
+                  onChange={(e) => setBatchLabel(e.target.value)}
+                  placeholder={t.content.courses.batchPlaceholder}
+                  className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm outline-none focus:border-[var(--ice-300)] transition"
+                />
+              </div>
+            </div>
+          )}
 
           <input
             type="date"
@@ -813,6 +890,55 @@ function UnlockCodesModal({
             {t.content.courses.createCode}
           </button>
         </div>
+
+        {createdCodes && createdCodes.length > 0 && (
+          <div className="rounded-xl border border-[var(--success)]/40 bg-[var(--success)]/5 p-3 mb-4 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold">
+                {t.content.courses.codesCreated} ({createdCodes.length})
+              </span>
+              <button
+                onClick={() => setCreatedCodes(null)}
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <textarea
+              readOnly
+              dir="ltr"
+              value={createdCodes.join("\n")}
+              rows={Math.min(8, createdCodes.length)}
+              className="rounded-lg bg-[var(--glass-highlight)] border border-[var(--glass-border)] px-3 py-2 text-sm font-mono outline-none resize-none"
+            />
+            <div className="flex gap-2">
+              <button
+                onClick={() => handleCopyAll(createdCodes)}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-xs font-medium hover:bg-[var(--glass-highlight)] transition"
+              >
+                {copiedAll ? <Check size={13} className="text-[var(--success)]" /> : <Copy size={13} />}
+                {copiedAll ? t.content.courses.copiedAll : t.content.courses.copyAll}
+              </button>
+              <button
+                onClick={() => handleDownloadCsv(createdCodes, batchLabel.trim() || null)}
+                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-xs font-medium hover:bg-[var(--glass-highlight)] transition"
+              >
+                <Download size={13} />
+                {t.content.courses.downloadCsv}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {unusedIndividual.length > 0 && (
+          <button
+            onClick={() => handleCopyAll(unusedIndividual)}
+            className="w-full mb-3 flex items-center justify-center gap-1.5 rounded-lg border border-[var(--glass-border)] px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--glass-highlight)] transition"
+          >
+            <Copy size={13} />
+            {t.content.courses.copyUnused} ({unusedIndividual.length})
+          </button>
+        )}
 
         {loadError && <p className="text-xs text-[var(--danger)] mb-2">{loadError}</p>}
         {codes === null && !loadError && (
@@ -843,7 +969,9 @@ function UnlockCodesModal({
                     </button>
                   </div>
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
-                    {code.lectureTitle ?? t.content.courses.scopeCourse} · {code.usedCount}/{code.maxUses ?? "∞"} ·{" "}
+                    {code.kind === "individual" ? t.content.courses.badgeIndividual : t.content.courses.badgeShared}
+                    {code.batchLabel ? ` (${code.batchLabel})` : ""} · {code.lectureTitle ?? t.content.courses.scopeCourse} ·{" "}
+                    {code.usedCount}/{code.maxUses ?? "∞"} ·{" "}
                     {code.expiresAt ? dateFormatter.format(new Date(code.expiresAt)) : t.content.courses.noExpiry}
                   </span>
                 </div>
